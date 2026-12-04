@@ -86,6 +86,9 @@ Dùng từ máy khác qua Tailscale thì thêm `--remote http://100.x.y.z:8765` 
 (server expose MCP Streamable HTTP tại `/mcp`); chi tiết ở [docs/REMOTE.md](docs/REMOTE.md) và
 [docs/MCP_INTEGRATION.md](docs/MCP_INTEGRATION.md).
 
+Quy trình cho agent: chọn clip mẫu, lời transcript, clone và đánh giá giọng —
+[docs/AGENT_VOICE_GUIDE.md](docs/AGENT_VOICE_GUIDE.md).
+
 ## Sự cố
 
 Chạy `tqd-voicestudio doctor`: lệnh này kiểm tra GPU, driver, PyTorch, ffmpeg, cổng và model, rồi nói
