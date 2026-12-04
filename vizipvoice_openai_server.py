@@ -796,9 +796,13 @@ class ViZipVoiceEngine:
             out.append(item)
         return out
 
-    def _find_library_ref_text(self, name: str) -> str:
-        """Auto-discover ref.txt from voice-share-vivos-17 or voices/ if caller didn't pass prompt_text."""
-        candidates = [CUSTOM_VOICES_DIR / f"{name}.txt"]
+    def _find_library_ref_text(self, name: str, include_custom: bool = True) -> str:
+        """Auto-discover ref.txt from voice-share-vivos-17 or voices/ if caller didn't pass prompt_text.
+
+        ``include_custom=False`` on re-enrollment: voices/<name>.txt is the transcript of the clip
+        being replaced and must not be paired with the new audio.
+        """
+        candidates = [CUSTOM_VOICES_DIR / f"{name}.txt"] if include_custom else []
         if LIBRARY_DIR is not None:
             candidates.append(LIBRARY_DIR / name / "ref.txt")
         for c in candidates:
@@ -842,7 +846,7 @@ class ViZipVoiceEngine:
             resolved_text = nfc(prompt_text)
             transcript_source = "user"
         else:
-            lib_text = self._find_library_ref_text(name)
+            lib_text = self._find_library_ref_text(name, include_custom=not force)
             if lib_text:
                 resolved_text = lib_text
                 transcript_source = "library"
