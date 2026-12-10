@@ -305,7 +305,7 @@ input[type=range]::-moz-range-thumb{
 .pause-row input{width:5.5rem;text-align:center}
 audio{width:100%;margin:.5rem 0;border-radius:var(--r-md)}
 
-#speedValue,#musicVolumeValue,#musicDuckValue,#musicFadeValue{
+#speedValue,#intensityValue,#musicVolumeValue,#musicDuckValue,#musicFadeValue{
   color:var(--accent);font-weight:600;font-size:var(--fs-sm);
 }
 #qcInfo{margin-top:.6rem}
@@ -565,4 +565,59 @@ input[type=checkbox]:hover{border-color:var(--accent)}
 @media (max-width:760px){
   .voice-picker{max-height:14rem}
   .voice-play{opacity:1}
+}
+
+/* ---------- v0.4 Expressive Storytelling ("Phòng thu") ---------- */
+.prosody-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
+.emo-toolbar{margin-top:.65rem;gap:.4rem}
+.emo-tag-btn{padding:.32rem .65rem;font-size:var(--fs-sm);border-radius:var(--r-pill)}
+
+.emo-cell{display:flex;flex-wrap:wrap;gap:.3rem;align-items:center}
+.emo-count-pill,.emo-pill{
+  display:inline-flex;align-items:center;gap:.25rem;
+  font-size:var(--fs-xs);background:var(--inset);
+  border:1px solid var(--line-soft);border-radius:var(--r-pill);
+  padding:.15rem .5rem;white-space:nowrap;
+}
+.emo-pill{color:var(--accent);border-color:color-mix(in oklab,var(--accent) 35%,var(--line-soft))}
+
+.emotion-bank-panel{margin-top:1rem}
+.emo-subgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin-top:1rem}
+.emo-subcard{
+  background:var(--inset);border:1px solid var(--line-soft);
+  border-radius:var(--r-md);padding:.9rem;min-width:0;
+}
+.emo-subcard h3{font-size:var(--fs-md);font-weight:600;margin-bottom:.6rem}
+#emoFile,#mineFile{width:100%;max-width:100%;min-width:0;display:block;margin-top:.3rem}
+.mine-top-label{display:inline-flex;align-items:center;gap:.45rem;margin:0;font-size:var(--fs-sm)}
+.mine-top-label input{width:4.5rem;text-align:center}
+.emo-item,.mine-cand{min-width:0;overflow-wrap:anywhere}
+.mine-results{margin-top:.7rem}
+
+.job-segments{
+  display:grid;gap:.5rem;margin:.45rem 0;padding-top:.5rem;
+  border-top:1px solid var(--line-soft);min-width:0;
+}
+.job-segment{
+  background:var(--inset);border:1px solid var(--line-soft);
+  border-radius:var(--r-sm);padding:.6rem .75rem;display:grid;gap:.45rem;min-width:0;
+}
+.seg-head{
+  display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;
+  font-size:var(--fs-xs);color:var(--text-dim);
+}
+.seg-emo-pill{
+  display:inline-flex;align-items:center;
+  border-radius:var(--r-pill);padding:.12rem .5rem;
+  background:var(--accent-soft);color:var(--accent);font-weight:600;
+}
+.seg-text{font-size:var(--fs-sm);overflow-wrap:anywhere}
+.seg-controls{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;min-width:0}
+.seg-controls select,.seg-controls input{padding:.35rem .55rem;font-size:var(--fs-sm);min-width:0}
+.seg-speed,.seg-seed{width:5.5rem}
+
+@media (max-width:760px){
+  .prosody-controls,.emo-subgrid{grid-template-columns:1fr}
+  .seg-speed,.seg-seed{flex:1 1 5rem;width:auto}
+  .seg-controls button[data-action="rerender"]{width:100%}
 }

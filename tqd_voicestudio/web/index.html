@@ -92,6 +92,16 @@
             <button id="insertPauseBtn" type="button" class="ghost">Chèn ngắt nghỉ</button>
             <span class="muted">Chèn thẻ [pause:N] tại con trỏ</span>
           </div>
+          <div id="emotionToolbar" class="emo-toolbar row wrap" role="group" aria-label="Gắn thẻ sắc thái nhanh">
+            <span class="muted">Sắc thái:</span>
+            <button type="button" class="ghost emo-tag-btn" data-emo-tag="[trầm]" title="Trầm lắng, chiêm nghiệm">Trầm</button>
+            <button type="button" class="ghost emo-tag-btn" data-emo-tag="[nhấn]" title="Nhấn mạnh, cao trào">Nhấn</button>
+            <button type="button" class="ghost emo-tag-btn" data-emo-tag="[hỏi]" title="Câu hỏi tu từ">Hỏi</button>
+            <button type="button" class="ghost emo-tag-btn" data-emo-tag="[nhanh]" title="Nhanh, sôi nổi">Nhanh</button>
+            <button type="button" class="ghost emo-tag-btn" data-emo-tag="[nhẹ]" title="Nhẹ nhàng, thì thầm">Nhẹ</button>
+            <button type="button" class="ghost emo-tag-btn" data-emo-tag="[kể]" title="Kể chuyện tự nhiên">Kể</button>
+            <button type="button" class="ghost emo-tag-btn" data-tag="[/emo]" title="Đóng vùng [emo:...]">[/emo]</button>
+          </div>
         </div>
 
         <div class="card">
@@ -103,6 +113,31 @@
           <div id="voicePicker" class="voice-picker" role="listbox" aria-label="Danh sách giọng"></div>
           <select id="voiceSelect" class="sr-only" aria-label="Chọn giọng" tabindex="-1"></select>
           <audio id="sampleAudio" controls class="hidden"></audio>
+          <div class="prosody-controls">
+            <label>Thể loại (Preset)
+              <select id="presetSelect" aria-label="Thể loại">
+                <option value="story" selected>Kể chuyện / Sách nói</option>
+                <option value="youtube">YouTube / Kiến thức / Review</option>
+                <option value="podcast">Podcast / Tâm sự</option>
+                <option value="news">Tin tức / Giải thích</option>
+                <option value="manual">Thủ công (chỉ theo thẻ)</option>
+              </select>
+            </label>
+            <label>Sắc thái mặc định
+              <select id="emotionSelect" aria-label="Sắc thái mặc định">
+                <option value="">Tự động theo thể loại &amp; thẻ</option>
+                <option value="ke">Kể tự nhiên (ke)</option>
+                <option value="tram">Trầm ấm (tram)</option>
+                <option value="nhan">Nhấn mạnh (nhan)</option>
+                <option value="hoi">Hỏi tu từ (hoi)</option>
+                <option value="nhanh">Nhanh / Sôi nổi (nhanh)</option>
+                <option value="nhe">Nhẹ / Thì thầm (nhe)</option>
+              </select>
+            </label>
+          </div>
+          <label>Cường độ biểu cảm <span id="intensityValue" data-intensity-value>0.70</span>
+            <input id="intensityInput" type="range" min="0" max="1" step="0.05" value="0.7" aria-label="Cường độ biểu cảm">
+          </label>
           <label>Tốc độ <span id="speedValue">1.00</span>x
             <input id="speedInput" type="range" min="0.5" max="2" step="0.05" value="1">
           </label>
@@ -198,8 +233,54 @@
           <select id="libraryRegion"><option value="">Vùng</option><option value="Bắc">Bắc</option><option value="Trung">Trung</option><option value="Nam">Nam</option></select>
           <select id="libraryKind"><option value="">Loại</option><option value="preset">Có sẵn</option><option value="custom">Tự clone</option></select>
         </div>
-        <div class="table-wrap"><table><thead><tr><th>Tên</th><th>Giới tính</th><th>Vùng</th><th>Loại</th><th>Mô tả</th><th>Thao tác</th></tr></thead><tbody id="libraryBody"></tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>Tên</th><th>Giới tính</th><th>Vùng</th><th>Loại</th><th>Sắc thái</th><th>Mô tả</th><th>Thao tác</th></tr></thead><tbody id="libraryBody"></tbody></table></div>
         <audio id="libraryAudio" controls class="hidden"></audio>
+      </div>
+      <div id="emotionBankPanel" class="card emotion-bank-panel hidden" aria-live="polite">
+        <div class="section-head">
+          <h2>Kho sắc thái: <span id="emoPanelVoiceName"></span></h2>
+          <button id="closeEmoPanelBtn" type="button" class="ghost">Đóng</button>
+        </div>
+        <div id="emoBankList" class="list compact"></div>
+        <div class="emo-subgrid">
+          <div class="emo-subcard">
+            <h3>Thêm / cập nhật clip sắc thái</h3>
+            <label>Sắc thái
+              <select id="emoSelect" name="emotion">
+                <option value="tram">tram — Trầm ấm</option>
+                <option value="nhan">nhan — Nhấn mạnh</option>
+                <option value="hoi">hoi — Hỏi tu từ</option>
+                <option value="nhanh">nhanh — Nhanh / Sôi nổi</option>
+                <option value="nhe">nhe — Nhẹ / Thì thầm</option>
+                <option value="ke">ke — Kể tự nhiên</option>
+              </select>
+            </label>
+            <label>File audio mẫu (wav/mp3/flac)
+              <input id="emoFile" type="file" accept="audio/*,.wav,.mp3,.flac">
+            </label>
+            <label>Lời thoại trong clip (tuỳ chọn)
+              <input id="emoTranscript" name="transcript" type="text" placeholder="Nhập lời thoại khớp với clip…">
+            </label>
+            <div class="row wrap">
+              <button id="emoUploadBtn" type="button" class="primary">Lưu sắc thái</button>
+            </div>
+            <div id="emoStatus" class="status-text"></div>
+          </div>
+          <div class="emo-subcard">
+            <h3>Auto-Miner (quét audio/video dài 1–10 phút)</h3>
+            <label>File audio hoặc video
+              <input id="mineFile" type="file" accept="audio/*,video/*,.wav,.mp3,.flac,.mp4,.mkv,.webm">
+            </label>
+            <div class="row wrap">
+              <label class="mine-top-label">Top mỗi loại
+                <input id="mineTop" type="number" min="1" max="10" value="3">
+              </label>
+              <button id="mineBtn" type="button">Quét tìm sắc thái</button>
+            </div>
+            <div id="mineStatus" class="status-text"></div>
+            <div id="mineResults" class="mine-results list compact"></div>
+          </div>
+        </div>
       </div>
     </section>
 

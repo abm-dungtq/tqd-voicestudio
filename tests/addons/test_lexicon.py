@@ -46,3 +46,26 @@ def test_replace_atomic(tmp_path):
     assert json.loads(p.read_text(encoding="utf-8"))["entries"] == {"GDP": "gi đi pi"}
     # fresh instance sees the same data
     assert PronunciationLexicon(p).apply("GDP tăng") == "gi đi pi tăng"
+
+
+def test_apply_literal_backslashes_and_ignores_empty_key(tmp_path):
+    p = tmp_path / "lex.json"
+    _write(
+        p,
+        {
+            "": "INJECTED",
+            "tok1": r"\1",
+            "tok2": r"\g<1>",
+            "tok3": "\\",
+            "tok4": r"\n",
+        },
+    )
+    lex = PronunciationLexicon(p)
+    assert "" not in lex.get()
+    assert lex.apply("Xin chào thế giới") == "Xin chào thế giới"
+    assert lex.apply("A tok1 B tok2 C tok3 D tok4") == r"A \1 B \g<1> C \ D \n"
+
+    lex.replace({"": "SKIP", "x": r"\1"})
+    assert lex.get() == {"x": r"\1"}
+    assert lex.apply("x y") == r"\1 y"
+

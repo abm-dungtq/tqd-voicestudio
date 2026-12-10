@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import List, Tuple
 
 _VOICE_TAG_RE = re.compile(
-    r"\[\s*(?:voice|giọng|giong)\s*=\s*([^\[\]]+?)\s*\]",
+    r"\[\s*(?:voice|giọng|giong)\s*=([^\[\]]+)\]",
     flags=re.IGNORECASE | re.UNICODE,
 )
 
@@ -17,6 +18,7 @@ def split_voice_runs(text: str, default_voice: str) -> List[Tuple[str, str]]:
     Text before the first tag belongs to ``default_voice``. Voice names may
     contain diacritics, spaces and hyphens.
     """
+    text = unicodedata.normalize("NFC", text or "")
     runs: List[Tuple[str, str]] = []
     current = default_voice
     pos = 0

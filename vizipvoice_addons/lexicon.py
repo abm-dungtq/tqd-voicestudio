@@ -46,7 +46,7 @@ class PronunciationLexicon:
             entries = data.get("entries", {}) if isinstance(data, dict) else {}
         except (OSError, ValueError):
             entries = {}
-        self._entries = {str(k): str(v) for k, v in entries.items()}
+        self._entries = {str(k): str(v) for k, v in entries.items() if str(k) != ""}
         # Longest keys first so e.g. "COVID-19" wins over "COVID".
         self._compiled = [
             (re.compile(r"(?<!\w)" + re.escape(k) + r"(?!\w)"), v)
@@ -64,7 +64,7 @@ class PronunciationLexicon:
     def apply(self, text: str) -> str:
         self._maybe_reload()
         for rx, repl in self._compiled:
-            text = rx.sub(repl, text)
+            text = rx.sub(lambda _m, r=repl: r, text)
         return text
 
     def get(self) -> Dict[str, str]:
@@ -75,7 +75,7 @@ class PronunciationLexicon:
         """Atomically rewrite the lexicon file and refresh the cache."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        payload = {"entries": {str(k): str(v) for k, v in entries.items()}}
+        payload = {"entries": {str(k): str(v) for k, v in entries.items() if str(k) != ""}}
         tmp.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",

@@ -3,13 +3,26 @@
 
   const $ = (id) => document.getElementById(id);
   const SAMPLE_TEXT = 'Xin chào, đây là giọng đọc mẫu của TQD Voice Studio.';
+  const EMO_LABELS = {
+    ke: 'Kể',
+    tram: 'Trầm',
+    nhan: 'Nhấn',
+    hoi: 'Hỏi',
+    nhanh: 'Nhanh',
+    nhe: 'Nhẹ',
+  };
+  const EMO_ORDER = ['ke', 'tram', 'nhan', 'hoi', 'nhanh', 'nhe'];
   const state = {
     key: localStorage.getItem('tqd.apiKey') || '',
     voices: [],
     libraryVoices: [],
+    librarySeq: 0,
     music: [],
     roles: [],
     lexicon: {},
+    activeEmoVoice: '',
+    emoPanelSeq: 0,
+    minedCandidates: [],
     historyOffset: 0,
     historyLimit: 10,
     historyLastCount: 0,
@@ -20,6 +33,8 @@
     resultVtt: '',
     lastHistoryId: '',
     jobsTimer: null,
+    jobsSeq: 0,
+    rerendering: new Set(),
     cacheHits: new Set(JSON.parse(localStorage.getItem('tqd.cacheHits') || '[]')),
   };
 
@@ -199,7 +214,9 @@
       const mt = document.createElement('div');
       mt.className = 'voice-meta';
       let desc = (v.description || '').replace(/^\s*(Nữ|Nam)\s*·\s*(Bắc|Trung|Nam)\s*·\s*/u, '');
-      mt.textContent = meta.join(' · ') + (desc ? ` — ${desc}` : '');
+      const emos = Array.isArray(v.emotions) ? v.emotions : [];
+      const emoSuffix = emos.length ? ` · ${emos.length} sắc thái` : '';
+      mt.textContent = meta.join(' · ') + emoSuffix + (desc ? ` — ${desc}` : '');
       info.append(nm, mt);
       const play = document.createElement('button');
       play.type = 'button';
@@ -233,9 +250,17 @@
   }
 
   async function loadLibrary() {
+    const seq = ++state.librarySeq;
     const q = voiceQuery($('libraryGender'), $('libraryRegion'), $('libraryKind'), $('librarySearch'));
-    const { data } = await api(`/v1/voices${q}`);
-    state.libraryVoices = data.data || [];
+    let res;
+    try {
+      res = await api(`/v1/voices${q}`);
+    } catch (e) {
+      if (seq !== state.librarySeq) return;
+      throw e;
+    }
+    if (seq !== state.librarySeq) return;
+    state.libraryVoices = res.data.data || [];
     renderLibrary();
   }
 
@@ -259,22 +284,50 @@
     audioEl.play().catch(() => {});
   }
 
+  function insertTagAtCursor(tag) {
+    const ta = $('inputText');
+    if (!ta) return;
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? start;
+    ta.value = `${ta.value.slice(0, start)}${tag}${ta.value.slice(end)}`;
+    ta.focus();
+    ta.selectionStart = ta.selectionEnd = start + tag.length;
+    updateCounts();
+  }
+
   function renderLibrary() {
     const tbody = $('libraryBody');
     tbody.innerHTML = '';
     for (const v of state.libraryVoices) {
       const tr = document.createElement('tr');
       const kind = v.kind === 'preset' ? 'Có sẵn' : 'Tự clone';
-      tr.innerHTML = `<td><strong></strong></td><td></td><td></td><td>${kind}</td><td></td><td class="actions"></td>`;
+      const emos = Array.isArray(v.emotions) ? v.emotions : [];
+      tr.innerHTML = '<td><strong></strong></td><td></td><td></td><td></td><td class="emo-cell"></td><td></td><td class="actions"></td>';
       tr.children[0].firstChild.textContent = v.name;
       tr.children[1].textContent = v.gender === 'female' ? 'Nữ' : (v.gender === 'male' ? 'Nam' : '—');
       tr.children[2].textContent = v.region || '—';
-      tr.children[4].textContent = v.description || '';
-      const actions = tr.children[5];
+      tr.children[3].textContent = kind;
+      const emoCell = tr.children[4];
+      const countSpan = document.createElement('span');
+      countSpan.className = 'emo-count-pill';
+      countSpan.textContent = `${emos.length} sắc thái`;
+      emoCell.appendChild(countSpan);
+      for (const emo of emos) {
+        const pill = document.createElement('span');
+        pill.className = 'emo-pill';
+        pill.textContent = emo;
+        emoCell.appendChild(pill);
+      }
+      tr.children[5].textContent = v.description || '';
+      const actions = tr.children[6];
       const play = document.createElement('button');
       play.type = 'button'; play.className = 'ghost'; play.textContent = 'Nghe mẫu';
       play.addEventListener('click', () => playSample(v.name, $('libraryAudio')).catch((e) => showBanner(e.message, true)));
       actions.appendChild(play);
+      const emoBtn = document.createElement('button');
+      emoBtn.type = 'button'; emoBtn.className = 'ghost'; emoBtn.dataset.action = 'emotions'; emoBtn.textContent = 'Sắc thái';
+      emoBtn.addEventListener('click', () => openEmotionBank(v.name).catch((e) => showBanner(e.message, true)));
+      actions.appendChild(emoBtn);
       if (v.kind === 'custom') {
         const del = document.createElement('button');
         del.type = 'button'; del.className = 'ghost danger'; del.textContent = 'Xóa';
@@ -282,6 +335,12 @@
           if (!confirm(`Xóa giọng ${v.name}?`)) return;
           try {
             await api(`/v1/voices/${encodeURIComponent(v.name)}`, { method: 'DELETE' });
+            if (state.activeEmoVoice === v.name) {
+              state.activeEmoVoice = '';
+              state.emoPanelSeq += 1;
+              state.minedCandidates = [];
+              if ($('emotionBankPanel')) $('emotionBankPanel').classList.add('hidden');
+            }
             await Promise.all([loadVoices(), loadLibrary()]);
           } catch (e) { showBanner(e.message, true); }
         });
@@ -290,12 +349,293 @@
       tbody.appendChild(tr);
     }
     if (!state.libraryVoices.length) {
-      tbody.innerHTML = '<tr><td colspan="6" class="muted">Không có giọng phù hợp.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="muted">Không có giọng phù hợp.</td></tr>';
+    }
+  }
+
+  function renderEmotionBankList(items, voiceName = state.activeEmoVoice) {
+    const box = $('emoBankList');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!items || !items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = 'Chưa có clip sắc thái riêng (đang dùng giọng gốc).';
+      box.appendChild(empty);
+      return;
+    }
+    const boundVoice = voiceName || state.activeEmoVoice;
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'item emo-item';
+      const head = document.createElement('div');
+      head.className = 'item-head';
+      const left = document.createElement('div');
+      const title = document.createElement('div');
+      title.className = 'item-title';
+      const label = EMO_LABELS[item.emotion] ? `${item.emotion} (${EMO_LABELS[item.emotion]})` : (item.emotion || '');
+      const dur = Number(item.duration_s || 0).toFixed(1);
+      title.textContent = `${label} · ${dur}s`;
+      const tx = document.createElement('div');
+      tx.className = 'muted';
+      tx.textContent = item.transcript || '(không có lời thoại)';
+      left.append(title, tx);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'ghost danger';
+      del.dataset.action = 'delete-emo';
+      del.dataset.emo = item.emotion || '';
+      del.textContent = 'Xóa';
+      del.addEventListener('click', () => deleteEmotionClip(boundVoice, item.emotion));
+      head.append(left, del);
+      row.appendChild(head);
+      box.appendChild(row);
+    }
+  }
+
+  function setEmoStatus(msg, isError = false) {
+    const statusEl = $('emoStatus');
+    if (!statusEl) return;
+    statusEl.textContent = msg || '';
+    statusEl.classList.toggle('error-text', Boolean(msg) && Boolean(isError));
+  }
+
+  function setMineStatus(msg, isError = false) {
+    const statusEl = $('mineStatus');
+    if (!statusEl) return;
+    statusEl.textContent = msg || '';
+    statusEl.classList.toggle('error-text', Boolean(msg) && Boolean(isError));
+  }
+
+  async function refreshEmotionBankList(voiceName, expectedSeq = state.emoPanelSeq) {
+    if (!voiceName) return;
+    const { data } = await api(`/v1/voices/${encodeURIComponent(voiceName)}/emotions`);
+    if (expectedSeq !== state.emoPanelSeq || state.activeEmoVoice !== voiceName) return;
+    renderEmotionBankList((data && data.emotions) || [], voiceName);
+  }
+
+  async function openEmotionBank(voiceName) {
+    const panel = $('emotionBankPanel');
+    if (!panel) return;
+    state.emoPanelSeq += 1;
+    const seq = state.emoPanelSeq;
+    state.activeEmoVoice = voiceName;
+    state.minedCandidates = [];
+    if ($('emoPanelVoiceName')) $('emoPanelVoiceName').textContent = voiceName;
+    setEmoStatus('');
+    setMineStatus('');
+    if ($('emoBankList')) $('emoBankList').innerHTML = '';
+    if ($('mineResults')) $('mineResults').innerHTML = '';
+    if ($('emoUploadBtn')) $('emoUploadBtn').disabled = false;
+    if ($('mineBtn')) $('mineBtn').disabled = false;
+    try {
+      await refreshEmotionBankList(voiceName, seq);
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== voiceName) return;
+      panel.classList.remove('hidden');
+    } catch (e) {
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== voiceName) return;
+      if ($('emoBankList')) $('emoBankList').innerHTML = '';
+      if (e.status === 401) {
+        state.activeEmoVoice = '';
+        panel.classList.add('hidden');
+        return;
+      }
+      if (e.status === 404 || e.status === 501) {
+        panel.classList.remove('hidden');
+        renderEmotionBankList([], voiceName);
+        setEmoStatus(e.message || 'Server chưa hỗ trợ Emotion Bank hoặc không tìm thấy giọng.', true);
+        return;
+      }
+      state.activeEmoVoice = '';
+      panel.classList.add('hidden');
+      setEmoStatus(e.message || 'Không tải được danh sách sắc thái.', true);
+      throw e;
+    }
+  }
+
+  async function deleteEmotionClip(voiceName, emo) {
+    if (!voiceName || !emo) return;
+    const seq = state.emoPanelSeq;
+    const targetVoice = state.activeEmoVoice;
+    if (targetVoice !== voiceName) return;
+    if (!confirm(`Xóa sắc thái ${emo} của giọng ${voiceName}?`)) return;
+    if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+    setEmoStatus('');
+    try {
+      await api(`/v1/voices/${encodeURIComponent(targetVoice)}/emotions/${encodeURIComponent(emo)}`, { method: 'DELETE' });
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+      await refreshEmotionBankList(state.activeEmoVoice);
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+      await Promise.all([loadVoices(), loadLibrary()]);
+    } catch (e) {
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+      if ($('emoStatus')) setEmoStatus(e.message, true);
+      else showBanner(e.message, true);
+    }
+  }
+
+  async function uploadEmotionClip() {
+    if (!state.activeEmoVoice) {
+      setEmoStatus('Hãy chọn một giọng trước.', true);
+      return;
+    }
+    const file = $('emoFile')?.files?.[0];
+    if (!file) {
+      setEmoStatus('Chọn file audio mẫu trước.', true);
+      return;
+    }
+    const seq = state.emoPanelSeq;
+    const targetVoice = state.activeEmoVoice;
+    const emo = $('emoSelect')?.value || 'tram';
+    const tx = ($('emoTranscript')?.value || '').trim();
+    const fd = new FormData();
+    fd.append('emotion', emo);
+    fd.append('audio', file, file.name);
+    if (tx) fd.append('transcript', tx);
+    const btn = $('emoUploadBtn');
+    if (btn) btn.disabled = true;
+    setEmoStatus('');
+    try {
+      await api(`/v1/voices/${encodeURIComponent(targetVoice)}/emotions`, { method: 'POST', body: fd });
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+      if ($('emoFile')) $('emoFile').value = '';
+      if ($('emoTranscript')) $('emoTranscript').value = '';
+      await refreshEmotionBankList(targetVoice, seq);
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+      setEmoStatus(`Đã lưu sắc thái ${emo}.`, false);
+      await Promise.all([loadVoices(), loadLibrary()]);
+    } catch (e) {
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+      setEmoStatus(e.message, true);
+    } finally {
+      if (seq === state.emoPanelSeq && state.activeEmoVoice === targetVoice && btn) btn.disabled = false;
+    }
+  }
+
+  function renderMinedCandidates(candidates) {
+    const box = $('mineResults');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!candidates || !candidates.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = 'Không tìm thấy đoạn ứng viên phù hợp.';
+      box.appendChild(empty);
+      return;
+    }
+    candidates.forEach((cand, idx) => {
+      const card = document.createElement('div');
+      card.className = 'item mine-cand';
+      const head = document.createElement('div');
+      head.className = 'item-head';
+      const info = document.createElement('div');
+      const title = document.createElement('div');
+      title.className = 'item-title';
+      const startS = Number(cand.start_s || 0).toFixed(1);
+      const endS = Number(cand.end_s || 0).toFixed(1);
+      const score = Number(cand.score || 0).toFixed(2);
+      const f0 = cand.f0_hz != null ? ` · F0 ${Math.round(Number(cand.f0_hz))}Hz` : '';
+      const rms = cand.rms_db != null ? ` · ${Number(cand.rms_db).toFixed(1)}dB` : '';
+      title.textContent = `${cand.emotion || 'ke'} · ${startS}s–${endS}s · score ${score}${f0}${rms}`;
+      const tx = document.createElement('div');
+      tx.className = 'muted';
+      tx.textContent = cand.transcript || '(chưa có transcript)';
+      info.append(title, tx);
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'primary';
+      saveBtn.dataset.action = 'save-candidate';
+      saveBtn.dataset.idx = String(idx);
+      saveBtn.textContent = 'Lưu sắc thái';
+      head.append(info, saveBtn);
+      card.appendChild(head);
+      if (cand.audio_base64 || cand.preview_url) {
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.src = cand.preview_url || `data:audio/wav;base64,${cand.audio_base64}`;
+        card.appendChild(audio);
+      }
+      box.appendChild(card);
+    });
+  }
+
+  async function mineEmotionCandidates() {
+    if (!state.activeEmoVoice) {
+      setMineStatus('Hãy chọn một giọng trước.', true);
+      return;
+    }
+    const file = $('mineFile')?.files?.[0];
+    if (!file) {
+      setMineStatus('Chọn file audio hoặc video trước.', true);
+      return;
+    }
+    const seq = state.emoPanelSeq;
+    const targetVoice = state.activeEmoVoice;
+    const rawTopStr = $('mineTop')?.value?.trim();
+    const rawTop = Number(rawTopStr);
+    const top = rawTopStr && Number.isFinite(rawTop) ? Math.min(10, Math.max(1, Math.round(rawTop))) : 3;
+    const fd = new FormData();
+    fd.append('audio', file, file.name);
+    const btn = $('mineBtn');
+    if (btn) btn.disabled = true;
+    setMineStatus('Đang quét ứng viên sắc thái…', false);
+    try {
+      const { data } = await api(
+        `/v1/voices/${encodeURIComponent(targetVoice)}/emotions/mine?top=${top}`,
+        { method: 'POST', body: fd },
+      );
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+      const cands = (data && data.candidates) || [];
+      state.minedCandidates = cands;
+      renderMinedCandidates(cands);
+      setMineStatus(`Tìm thấy ${cands.length} ứng viên.`, false);
+    } catch (e) {
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+      setMineStatus(e.message, true);
+    } finally {
+      if (seq === state.emoPanelSeq && state.activeEmoVoice === targetVoice && btn) btn.disabled = false;
+    }
+  }
+
+  async function saveMinedCandidate(idx, btn) {
+    const seq = state.emoPanelSeq;
+    const targetVoice = state.activeEmoVoice;
+    const cand = state.minedCandidates[idx];
+    if (!cand || !targetVoice) return;
+    const body = {
+      emotion: cand.emotion,
+      transcript: cand.transcript || '',
+    };
+    if (cand.candidate_id) body.candidate_id = cand.candidate_id;
+    else if (cand.source_path) body.source_path = cand.source_path;
+    if (btn) btn.disabled = true;
+    setMineStatus('');
+    try {
+      await api(`/v1/voices/${encodeURIComponent(targetVoice)}/emotions`, {
+        method: 'POST',
+        json: body,
+      });
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+      await refreshEmotionBankList(state.activeEmoVoice);
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+      if (btn && btn.isConnected) {
+        btn.disabled = true;
+        btn.textContent = 'Đã lưu';
+      }
+      setMineStatus(`Đã lưu sắc thái ${cand.emotion}.`, false);
+      await Promise.all([loadVoices(), loadLibrary()]);
+    } catch (e) {
+      if (seq !== state.emoPanelSeq || state.activeEmoVoice !== targetVoice) return;
+      setMineStatus(e.message, true);
+      if (btn && btn.isConnected) btn.disabled = false;
     }
   }
 
   function updateSliderLabels() {
     $('speedValue').textContent = Number($('speedInput').value).toFixed(2);
+    if ($('intensityValue') && $('intensityInput')) {
+      $('intensityValue').textContent = Number($('intensityInput').value).toFixed(2);
+    }
     $('musicVolumeValue').textContent = $('musicVolume').value;
     $('musicDuckValue').textContent = $('musicDuck').value;
     $('musicFadeValue').textContent = Number($('musicFade').value).toFixed(1);
@@ -343,11 +683,15 @@
       sample_rate: 24000,
       speed: Number($('speedInput').value),
       style: 'auto',
+      preset: $('presetSelect') ? $('presetSelect').value : 'story',
+      intensity: $('intensityInput') ? Number($('intensityInput').value) : 0.7,
       normalize: $('normalizeInput').checked,
       trim_silence: $('trimInput').checked,
       cache: !$('cacheInput').checked,
       quality_check: $('qualityInput').checked,
     };
+    const emo = $('emotionSelect') ? $('emotionSelect').value : '';
+    if (emo) payload.emotion = emo;
     const cast = collectCast();
     if (cast) payload.cast = cast;
     if ($('musicEnabled').checked && $('musicSelect').value) {
@@ -400,6 +744,7 @@
     $('resultPanel').classList.remove('hidden');
     $('downloadSrtBtn').classList.toggle('hidden', !state.resultSrt);
     $('downloadVttBtn').classList.toggle('hidden', !state.resultVtt);
+    $('ratingStatus').classList.remove('error-text');
     $('ratingStatus').textContent = '';
   }
 
@@ -491,13 +836,22 @@
   }
 
   async function submitRating(rating, ids = {}, statusEl = null) {
+    if (statusEl) {
+      statusEl.classList.remove('error-text');
+      statusEl.textContent = '';
+    }
     try {
       const note = $('ratingNote') ? $('ratingNote').value.trim() : '';
       await api('/v1/ratings', { method: 'POST', json: { ...ids, rating, note: note || undefined } });
-      if (statusEl) statusEl.textContent = 'Đã gửi đánh giá.';
+      if (statusEl) {
+        statusEl.classList.remove('error-text');
+        statusEl.textContent = 'Đã gửi đánh giá.';
+      }
     } catch (e) {
-      if (statusEl) statusEl.textContent = e.message;
-      else showBanner(e.message, true);
+      if (statusEl) {
+        statusEl.classList.add('error-text');
+        statusEl.textContent = e.message;
+      } else showBanner(e.message, true);
     }
   }
 
@@ -517,17 +871,59 @@
     return `<span class="badge ${cls}">${status}</span>`;
   }
 
+  function jobRenderSignature(j) {
+    const segs = Array.isArray(j.segments)
+      ? j.segments.map((s) => [
+        s.idx ?? 0,
+        s.voice || '',
+        s.emotion || '',
+        s.speed ?? 1.0,
+        s.seed ?? null,
+        s.start_s ?? 0,
+        s.end_s ?? 0,
+        s.text || '',
+      ])
+      : [];
+    return JSON.stringify([
+      j.status || '',
+      j.segments_done ?? 0,
+      j.segments_total ?? 0,
+      j.history_id || '',
+      j.error || '',
+      segs,
+    ]);
+  }
+
   function renderJobs(jobs) {
     const box = $('jobsList');
+    const existingById = new Map();
+    if (box.querySelectorAll) {
+      box.querySelectorAll('.job-item[data-job-id]').forEach((el) => {
+        if (el.dataset && el.dataset.jobId) existingById.set(el.dataset.jobId, el);
+      });
+    }
     box.innerHTML = '';
     if (!jobs.length) {
       box.innerHTML = '<div class="muted">Chưa có job nào.</div>';
       return;
     }
     for (const j of jobs) {
+      const sig = jobRenderSignature(j);
+      const cached = existingById.get(String(j.id));
+      if (cached && j.status === 'done' && cached.dataset && cached.dataset.jobSig === sig) {
+        if (cached.querySelectorAll) {
+          cached.querySelectorAll('button[data-action="rerender"]').forEach((b) => {
+            const k = `${j.id}:${b.dataset.segIdx ?? 0}`;
+            if (state.rerendering.has(k)) b.disabled = true;
+          });
+        }
+        box.appendChild(cached);
+        continue;
+      }
       const item = document.createElement('div');
       item.className = 'item job-item';
       item.dataset.jobId = j.id;
+      item.dataset.jobSig = sig;
       item.innerHTML = `<div class="item-head"><div><div class="item-title">Job ${j.id}</div><div class="muted">${j.segments_done}/${j.segments_total} đoạn · tiến độ ${Math.round((j.progress || 0) * 100)}%</div></div>${jobStatusBadge(j.status)}</div>${renderProgress(j)}<div class="item-actions"></div><audio controls class="hidden"></audio><div class="muted job-note"></div>`;
       if (j.error) item.querySelector('.job-note').textContent = j.error;
       const actions = item.querySelector('.item-actions');
@@ -557,14 +953,96 @@
         const downvote = document.createElement('button');
         downvote.type = 'button'; downvote.textContent = '👎'; downvote.dataset.action = 'rate-down';
         actions.append(up, downvote);
+        if (Array.isArray(j.segments) && j.segments.length > 0) {
+          const segWrap = document.createElement('div');
+          segWrap.className = 'job-segments';
+          for (const seg of j.segments) {
+            const segIdx = seg.idx ?? 0;
+            const segRow = document.createElement('div');
+            segRow.className = 'job-segment';
+            segRow.dataset.segIdx = String(segIdx);
+
+            const head = document.createElement('div');
+            head.className = 'seg-head';
+            const num = document.createElement('strong');
+            num.textContent = `#${segIdx + 1}`;
+            const voiceSpan = document.createElement('span');
+            voiceSpan.textContent = seg.voice || j.voice || '';
+            const timeSpan = document.createElement('span');
+            timeSpan.textContent = `${Number(seg.start_s || 0).toFixed(2)}s–${Number(seg.end_s || 0).toFixed(2)}s`;
+            const emoPill = document.createElement('span');
+            emoPill.className = 'seg-emo-pill';
+            emoPill.textContent = seg.emotion || 'ke';
+            head.append(num, voiceSpan, timeSpan, emoPill);
+
+            const segText = document.createElement('div');
+            segText.className = 'seg-text';
+            segText.textContent = seg.text || '';
+
+            const ctrls = document.createElement('div');
+            ctrls.className = 'seg-controls';
+            const emoSel = document.createElement('select');
+            emoSel.dataset.field = 'emotion';
+            emoSel.className = 'seg-emotion';
+            emoSel.setAttribute('aria-label', `Sắc thái đoạn ${segIdx + 1}`);
+            for (const code of EMO_ORDER) {
+              const opt = document.createElement('option');
+              opt.value = code;
+              opt.textContent = `${code} (${EMO_LABELS[code] || code})`;
+              emoSel.appendChild(opt);
+            }
+            emoSel.value = EMO_ORDER.includes(seg.emotion) ? seg.emotion : 'ke';
+
+            const spdIn = document.createElement('input');
+            spdIn.type = 'number';
+            spdIn.dataset.field = 'speed';
+            spdIn.className = 'seg-speed';
+            spdIn.min = '0.5';
+            spdIn.max = '2.0';
+            spdIn.step = '0.05';
+            spdIn.value = String(seg.speed ?? 1.0);
+            spdIn.setAttribute('aria-label', `Tốc độ đoạn ${segIdx + 1}`);
+
+            const seedIn = document.createElement('input');
+            seedIn.type = 'number';
+            seedIn.dataset.field = 'seed';
+            seedIn.className = 'seg-seed';
+            seedIn.min = '0';
+            seedIn.step = '1';
+            seedIn.placeholder = 'Seed';
+            seedIn.value = seg.seed !== undefined && seg.seed !== null ? String(seg.seed) : '';
+            seedIn.setAttribute('aria-label', `Seed đoạn ${segIdx + 1}`);
+
+            const retakeBtn = document.createElement('button');
+            retakeBtn.type = 'button';
+            retakeBtn.className = 'ghost';
+            retakeBtn.dataset.action = 'rerender';
+            retakeBtn.dataset.segIdx = String(segIdx);
+            retakeBtn.textContent = 'Đọc lại đoạn này';
+            if (state.rerendering.has(`${j.id}:${segIdx}`)) retakeBtn.disabled = true;
+
+            ctrls.append(emoSel, spdIn, seedIn, retakeBtn);
+            segRow.append(head, segText, ctrls);
+            segWrap.appendChild(segRow);
+          }
+          actions.insertAdjacentElement('afterend', segWrap);
+        }
       }
       box.appendChild(item);
     }
   }
 
   async function refreshJobs() {
-    const { data } = await api('/v1/jobs');
-    const jobs = data.data || [];
+    const seq = ++state.jobsSeq;
+    let res;
+    try {
+      res = await api('/v1/jobs');
+    } catch (e) {
+      if (seq !== state.jobsSeq) return;
+      throw e;
+    }
+    if (seq !== state.jobsSeq) return;
+    const jobs = res.data.data || [];
     renderJobs(jobs);
     const active = jobs.some((j) => j.status === 'queued' || j.status === 'running');
     if (state.jobsTimer) {
@@ -768,7 +1246,17 @@
       if ($('voiceSelect').value) playSample($('voiceSelect').value, $('sampleAudio')).catch((e) => showBanner(e.message, true));
     });
 
-    for (const id of ['speedInput', 'musicVolume', 'musicDuck', 'musicFade']) $(id).addEventListener('input', updateSliderLabels);
+    for (const id of ['speedInput', 'intensityInput', 'musicVolume', 'musicDuck', 'musicFade']) {
+      if ($(id)) $(id).addEventListener('input', updateSliderLabels);
+    }
+    if ($('intensityInput')) {
+      $('intensityInput').addEventListener('change', () => {
+        updateSliderLabels();
+        const el = $('intensityInput');
+        const min = parseFloat(el.min || 0), max = parseFloat(el.max || 1), v = parseFloat(el.value || 0);
+        el.style.setProperty('--fill', `${((v - min) / (max - min)) * 100}%`);
+      });
+    }
     $('musicEnabled').addEventListener('change', () => $('musicControls').classList.toggle('hidden', !$('musicEnabled').checked));
     $('rolesToggle').addEventListener('change', () => {
       $('analyzeRolesBtn').classList.toggle('hidden', !$('rolesToggle').checked);
@@ -780,16 +1268,38 @@
     $('analyzeRolesBtn').addEventListener('click', () => analyzeRoles().catch((e) => showBanner(e.message, true)));
 
     $('insertPauseBtn').addEventListener('click', () => {
-      const ta = $('inputText');
-      const sec = Math.min(10, Math.max(0.1, Number($('pauseSeconds').value || 1)));
-      const tag = `[pause:${Number(sec.toFixed(1))}]`;
-      const start = ta.selectionStart ?? ta.value.length;
-      const end = ta.selectionEnd ?? start;
-      ta.value = `${ta.value.slice(0, start)}${tag}${ta.value.slice(end)}`;
-      ta.focus();
-      ta.selectionStart = ta.selectionEnd = start + tag.length;
-      updateCounts();
+      const rawStr = ($('pauseSeconds').value || '').trim();
+      const raw = Number(rawStr);
+      const sec = rawStr !== '' && Number.isFinite(raw) ? Math.min(10, Math.max(0.1, raw)) : 1;
+      insertTagAtCursor(`[pause:${Number(sec.toFixed(1))}]`);
     });
+
+    if ($('emotionToolbar')) {
+      $('emotionToolbar').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-emo-tag], button[data-tag]');
+        if (!btn) return;
+        const tag = btn.dataset.emoTag || btn.dataset.tag;
+        if (tag) insertTagAtCursor(tag);
+      });
+    }
+
+    if ($('closeEmoPanelBtn')) {
+      $('closeEmoPanelBtn').addEventListener('click', () => {
+        state.activeEmoVoice = '';
+        state.emoPanelSeq += 1;
+        state.minedCandidates = [];
+        if ($('emotionBankPanel')) $('emotionBankPanel').classList.add('hidden');
+      });
+    }
+    if ($('emoUploadBtn')) $('emoUploadBtn').addEventListener('click', () => uploadEmotionClip());
+    if ($('mineBtn')) $('mineBtn').addEventListener('click', () => mineEmotionCandidates());
+    if ($('mineResults')) {
+      $('mineResults').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-action="save-candidate"]');
+        if (!btn) return;
+        saveMinedCandidate(Number(btn.dataset.idx), btn);
+      });
+    }
 
     $('importFileBtn').addEventListener('click', importFile);
     $('importUrlBtn').addEventListener('click', importUrl);
@@ -836,6 +1346,10 @@
       const item = btn.closest('.job-item');
       const jid = item.dataset.jobId;
       const note = item.querySelector('.job-note');
+      if (note && ['cancel', 'play', 'download', 'srt', 'vtt'].includes(btn.dataset.action)) {
+        note.classList.remove('error-text');
+        note.textContent = '';
+      }
       try {
         if (btn.dataset.action === 'cancel') await api(`/v1/jobs/${jid}/cancel`, { method: 'POST' });
         if (btn.dataset.action === 'play') await fetchAudioInto(`/v1/jobs/${jid}/audio`, item.querySelector('audio'));
@@ -850,8 +1364,57 @@
         }
         if (btn.dataset.action === 'rate-up') await submitRating(1, { job_id: jid }, note);
         if (btn.dataset.action === 'rate-down') await submitRating(-1, { job_id: jid }, note);
+        if (btn.dataset.action === 'rerender') {
+          const segRow = btn.closest('.job-segment');
+          const segIdx = Number(segRow?.dataset.segIdx ?? btn.dataset.segIdx ?? 0);
+          const body = {};
+          const emoVal = segRow?.querySelector('select[data-field="emotion"]')?.value;
+          if (emoVal) body.emotion = emoVal;
+          const spdRaw = segRow?.querySelector('input[data-field="speed"]')?.value;
+          if (spdRaw !== '' && spdRaw !== undefined) body.speed = Number(spdRaw);
+          const seedRaw = segRow?.querySelector('input[data-field="seed"]')?.value?.trim();
+          if (seedRaw) body.seed = Number(seedRaw);
+          const rerenderKey = `${jid}:${segIdx}`;
+          state.rerendering.add(rerenderKey);
+          btn.disabled = true;
+          if (note) {
+            note.classList.remove('error-text');
+            note.textContent = '';
+          }
+          try {
+            await api(`/v1/jobs/${encodeURIComponent(jid)}/segments/${segIdx}/rerender`, {
+              method: 'POST',
+              json: body,
+            });
+            state.rerendering.delete(rerenderKey);
+            if (note) note.classList.remove('error-text');
+            await refreshJobs();
+          } finally {
+            state.rerendering.delete(rerenderKey);
+            if (btn.isConnected) btn.disabled = false;
+            const jobsBox = $('jobsList');
+            if (jobsBox && jobsBox.querySelector) {
+              const escapedJid = String(jid).replace(/"/g, '\\"');
+              const liveBtn = jobsBox.querySelector(
+                `.job-item[data-job-id="${escapedJid}"] button[data-action="rerender"][data-seg-idx="${segIdx}"]`,
+              );
+              if (liveBtn) liveBtn.disabled = false;
+            }
+          }
+        }
         if (btn.dataset.action === 'cancel') await refreshJobs();
-      } catch (e) { note.textContent = e.message; }
+      } catch (e) {
+        const jobsBox = $('jobsList');
+        const escapedJid = String(jid).replace(/"/g, '\\"');
+        const liveItem = (item && item.isConnected === false && jobsBox && jobsBox.querySelector)
+          ? (jobsBox.querySelector(`.job-item[data-job-id="${escapedJid}"]`) || item)
+          : item;
+        const liveNote = liveItem ? liveItem.querySelector('.job-note') : note;
+        if (liveNote) {
+          liveNote.classList.add('error-text');
+          liveNote.textContent = e.message;
+        }
+      }
     });
 
     $('refreshHistoryBtn').addEventListener('click', () => refreshHistory().catch((e) => showBanner(e.message, true)));

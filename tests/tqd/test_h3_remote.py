@@ -138,7 +138,15 @@ def secured(monkeypatch, tmp_path):
 
 
 def _concrete(path: str) -> str:
-    return path.replace("{jid}", "x").replace("{hid}", "x").replace("{mid}", "x")
+    return (
+        path.replace("{jid}", "x")
+        .replace("{hid}", "x")
+        .replace("{mid}", "x")
+        .replace("{name}", "Alpha")
+        .replace("{emo}", "tram")
+        .replace("{cid}", "cand_0")
+        .replace("{idx}", "0")
+    )
 
 
 def _all_route_methods():
@@ -155,6 +163,7 @@ def _all_route_methods():
 def test_every_route_requires_key_except_allow_list(secured):
     routes = list(_all_route_methods())
     assert ("POST", "/mcp") in routes and ("GET", "/health") in routes and len(routes) > 25
+    assert ("POST", "/v1/jobs/x/segments/0/rerender") in routes
     for method, path in routes:
         r = secured.request(method, path)
         if srv.is_open_route(method, path):
@@ -173,6 +182,9 @@ def test_routes_accept_correct_key_and_health_is_open(secured):
     assert secured.get("/v1/voices", headers=h).status_code == 200
     assert secured.get("/v1/history", headers=h).status_code == 200
     assert secured.post("/mcp", headers=h).status_code == 503
+    assert secured.post("/v1/jobs/x/segments/0/rerender").status_code == 401
+    assert secured.post("/v1/jobs/x/segments/0/rerender", headers=h).status_code == 404
+    assert not srv.is_open_route("POST", "/v1/jobs/x/segments/0/rerender")
     for method, path in _all_route_methods():
         assert secured.request(method, path, headers=h).status_code != 401, (method, path)
     assert srv.is_open_route("GET", "/") and srv.is_open_route("GET", "/static/app.js")

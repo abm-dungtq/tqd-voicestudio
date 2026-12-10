@@ -23,19 +23,23 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import os
 import uuid
 import wave
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
+from urllib.parse import quote
 
 import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp_types import AudioContent, ContentBlock, TextContent
+from pydantic import BeforeValidator
 
 import tqd_voicestudio
 from tqd_voicestudio import config, daemon, paths
+from vizipvoice_addons import prosody
 
 log = logging.getLogger("vizipvoice.mcp")
 
@@ -46,18 +50,30 @@ OUTPUT_DIR = Path(os.environ.get("VIZIPVOICE_OUTPUT_DIR") or paths.outputs_dir()
 
 SUPPORTED_RATES = (8000, 16000, 24000, 48000)
 SUPPORTED_FORMATS = ("wav", "pcm", "mp3", "flac", "opus")
+SUPPORTED_PRESETS = prosody.PRESETS
+SUPPORTED_EMOTIONS = prosody.EMOTIONS
+MAX_SEED = 2**32 - 1
 MAX_REFERENCE_BYTES = 25 * 1024 * 1024
 INLINE_AUDIO_LIMIT = 8 * 1024 * 1024
 HTTP_MODE = False  # True when the tools run inside the speech server (mounted at /mcp)
 _AUDIO_MIME = {"wav": "audio/wav", "mp3": "audio/mpeg", "flac": "audio/flac", "opus": "audio/ogg", "pcm": "audio/pcm"}
+_MIME_TO_EXT = {
+    **{v: k for k, v in _AUDIO_MIME.items()},
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/opus": "opus",
+}
 
 mcp = MCPServer(
     name="tqd-voicestudio",
     version=tqd_voicestudio.__version__,
     instructions=(
-        "Vietnamese text-to-speech via ViZipVoice. Use synthesize_speech to render "
-        "Vietnamese text to an audio file, list_voices to discover voice IDs, and "
-        "create_voice to enroll a new voice from a reference clip. "
+        "Vietnamese text-to-speech & AI Voice Director via ViZipVoice. Use list_voices to "
+        "discover voice IDs and available Emotion Bank styles (`emotions`), synthesize_speech "
+        "to render short scripts with `preset`/`emotion`/`intensity` and inline tags "
+        "([trầm], [nhấn], [emo:nhan:0.8], [/emo], [pause:N], [ngắt=N]), create_job + "
+        "job_status for long-form scripts, rerender_job_segment to retake individual job "
+        "segments, and create_voice (requires consent=true) to enroll a new voice. "
         "Lần gọi đầu tiên có thể mất 1–2 phút để nạp model."
     ),
 )
@@ -125,24 +141,107 @@ def _audio_duration_seconds(content: bytes, fmt: str, sample_rate: int) -> Optio
     return round(len(content) / float(sample_rate * 2), 3)
 
 
+def _reject_bool(v: Any) -> Any:
+    if isinstance(v, bool):
+        raise ValueError("boolean value is not allowed for numeric parameter")
+    return v
+
+
+_NoBoolFloat = Annotated[float, BeforeValidator(_reject_bool)]
+_NoBoolInt = Annotated[int, BeforeValidator(_reject_bool)]
+
+
+def _validate_job_id(job_id: str) -> str:
+    if not isinstance(job_id, str):
+        raise ValueError("job_id must not be empty")
+    jid = job_id.strip()
+    if not jid:
+        raise ValueError("job_id must not be empty")
+    if jid in (".", "..") or "/" in jid or "\\" in jid or ".." in jid or any(ord(ch) < 32 or ord(ch) == 127 for ch in jid):
+        raise ValueError("job_id contains invalid characters")
+    return jid
+
+
+def _validate_prosody_args(
+    preset: Optional[str] = None,
+    emotion: Optional[str] = None,
+    intensity: Optional[float] = None,
+    speed: Optional[float] = None,
+    seed: Optional[int] = None,
+    expressive_takes: Optional[int] = None,
+) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    if speed is not None:
+        if isinstance(speed, bool) or not math.isfinite(float(speed)) or not (0.5 <= float(speed) <= 2.0):
+            raise ValueError("speed must be within 0.5-2.0")
+        extra["speed"] = float(speed)
+    if preset is not None:
+        p = preset.strip()
+        if not p or p not in SUPPORTED_PRESETS:
+            raise ValueError(f"preset must be one of {SUPPORTED_PRESETS}")
+        extra["preset"] = p
+    if emotion is not None:
+        e = emotion.strip()
+        if not e:
+            raise ValueError(f"emotion must be one of {SUPPORTED_EMOTIONS} (or a supported alias)")
+        emo = prosody.normalize_emotion_name(e)
+        if emo is None:
+            raise ValueError(f"emotion must be one of {SUPPORTED_EMOTIONS} (or a supported alias)")
+        extra["emotion"] = emo
+    if intensity is not None:
+        if isinstance(intensity, bool) or not math.isfinite(float(intensity)) or not (0.0 <= float(intensity) <= 1.0):
+            raise ValueError("intensity must be finite and within 0.0-1.0")
+        extra["intensity"] = float(intensity)
+    if seed is not None:
+        if isinstance(seed, bool) or not isinstance(seed, int) or not (0 <= seed <= MAX_SEED):
+            raise ValueError(f"seed must be an integer within 0..{MAX_SEED}")
+        extra["seed"] = seed
+    if expressive_takes is not None:
+        if isinstance(expressive_takes, bool) or not isinstance(expressive_takes, int) or not (1 <= expressive_takes <= 4):
+            raise ValueError("expressive_takes must be an integer within 1-4")
+        extra["expressive_takes"] = expressive_takes
+    return extra
+
+
+def _normalize_voices_payload(payload: Any) -> Any:
+    if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        for item in payload["data"]:
+            if isinstance(item, dict):
+                item.setdefault("emotions", [])
+    return payload
+
+
 @mcp.tool()
 async def list_voices() -> str:
-    """List every voice the server can synthesize with, including aliases and enrolled voices."""
+    """List every voice the server can synthesize with, including aliases, metadata, and available Emotion Bank `emotions`."""
     resp = await _request("GET", "/v1/voices")
-    return json.dumps(resp.json(), ensure_ascii=False)
+    return json.dumps(_normalize_voices_payload(resp.json()), ensure_ascii=False)
 
 
 @mcp.tool()
 async def synthesize_speech(
     text: str,
     voice_id: Optional[str] = None,
-    speed: Optional[float] = None,
+    speed: Optional[_NoBoolFloat] = None,
     style: Optional[str] = "auto",
     sample_rate: int = 48000,
     response_format: str = "wav",
     return_base64: bool = False,
+    preset: Optional[str] = None,
+    emotion: Optional[str] = None,
+    intensity: Optional[_NoBoolFloat] = None,
+    seed: Optional[_NoBoolInt] = None,
+    expressive_takes: Optional[_NoBoolInt] = None,
 ) -> list[ContentBlock]:
-    """Render Vietnamese text to speech.
+    """Render Vietnamese text to speech with optional expressive prosody controls.
+
+    Optional v1.0 controls:
+    - `preset`: genre profile (`story`, `youtube`, `podcast`, `news`, `manual`).
+    - `emotion`: default emotion (`ke`, `tram`, `nhan`, `hoi`, `nhanh`, `nhe` or Vietnamese/English alias).
+    - `intensity`: expression intensity in `[0.0, 1.0]` (server default `0.7`).
+    - `seed`: deterministic synthesis seed (`>= 0`).
+    - `expressive_takes`: opt-in Best-of-N reranking (`1..4`).
+    Inline tags like `[trầm]`, `[emo:nhan:0.8]`, `[/emo]`, `[pause:1.5]`, `[ngắt=400]` are supported in `text`.
 
     Over stdio the audio is saved to a local file (JSON with path, size, duration, history_id).
     Over HTTP the audio comes back inline as audio content (up to 8 MB); the JSON text block
@@ -154,8 +253,14 @@ async def synthesize_speech(
         raise ValueError(f"sample_rate must be one of {SUPPORTED_RATES}")
     if not text.strip():
         raise ValueError("text must not be empty")
-    if speed is not None and not 0.5 <= speed <= 2.0:
-        raise ValueError("speed must be within 0.5-2.0")
+    extra = _validate_prosody_args(
+        preset=preset,
+        emotion=emotion,
+        intensity=intensity,
+        speed=speed,
+        seed=seed,
+        expressive_takes=expressive_takes,
+    )
 
     voice_id = voice_id or config.load().default_voice
     payload: dict[str, Any] = {
@@ -166,8 +271,7 @@ async def synthesize_speech(
         "sample_rate": sample_rate,
         "style": style,
     }
-    if speed is not None:
-        payload["speed"] = speed
+    payload.update(extra)
 
     log.info("synthesize_speech voice=%s format=%s rate=%d", voice_id, response_format, sample_rate)
     resp = await _request("POST", "/v1/audio/speech", json=payload)
@@ -284,15 +388,30 @@ async def create_job(
     text: str,
     voice_id: Optional[str] = None,
     response_format: str = "wav",
-    speed: Optional[float] = None,
+    speed: Optional[_NoBoolFloat] = None,
     normalize: bool = False,
     trim_silence: bool = False,
     music_id: Optional[str] = None,
     webhook_url: Optional[str] = None,
+    preset: Optional[str] = None,
+    emotion: Optional[str] = None,
+    intensity: Optional[_NoBoolFloat] = None,
+    seed: Optional[_NoBoolInt] = None,
+    expressive_takes: Optional[_NoBoolInt] = None,
 ) -> str:
-    """Submit a long text as a background job; poll with job_status. Returns {id, status}."""
+    """Submit a long text as a background job with optional expressive prosody; poll with job_status. Returns {id, status}."""
+    if response_format not in SUPPORTED_FORMATS:
+        raise ValueError(f"response_format must be one of {SUPPORTED_FORMATS}")
     if not text.strip():
         raise ValueError("text must not be empty")
+    extra = _validate_prosody_args(
+        preset=preset,
+        emotion=emotion,
+        intensity=intensity,
+        speed=speed,
+        seed=seed,
+        expressive_takes=expressive_takes,
+    )
     payload: dict[str, Any] = {
         "input": text,
         "voice": voice_id or config.load().default_voice,
@@ -301,8 +420,7 @@ async def create_job(
         "normalize": normalize,
         "trim_silence": trim_silence,
     }
-    if speed is not None:
-        payload["speed"] = speed
+    payload.update(extra)
     if music_id:
         payload["music"] = {"id": music_id}
     if webhook_url:
@@ -313,24 +431,56 @@ async def create_job(
 
 @mcp.tool()
 async def job_status(job_id: str, save_audio: bool = False) -> str:
-    """Status of a job (progress, urls). With save_audio=true and a finished job, also saves the audio file."""
-    resp = await _request("GET", f"/v1/jobs/{job_id}")
+    """Status of a job (progress, urls, and `segments` when done). With save_audio=true and a finished job, also saves the audio file."""
+    jid = _validate_job_id(job_id)
+    resp = await _request("GET", f"/v1/jobs/{quote(jid, safe='')}")
     info = resp.json()
     if save_audio and not HTTP_MODE and info.get("status") == "done":
         audio = await _request("GET", info["audio_url"])
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        ext = "wav" if audio.headers.get("content-type", "").endswith("wav") else "bin"
-        out_path = OUTPUT_DIR / f"job-{job_id}.{ext}"
+        ctype = (audio.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        ext = _MIME_TO_EXT.get(ctype, "bin")
+        out_path = OUTPUT_DIR / f"job-{jid}.{ext}"
         out_path.write_bytes(audio.content)
         info["path"] = str(out_path)
     return json.dumps(info, ensure_ascii=False)
 
 
+@mcp.tool()
+async def rerender_job_segment(
+    job_id: str,
+    segment_index: _NoBoolInt,
+    emotion: Optional[str] = None,
+    intensity: Optional[_NoBoolFloat] = None,
+    speed: Optional[_NoBoolFloat] = None,
+    seed: Optional[_NoBoolInt] = None,
+    preset: Optional[str] = None,
+    text: Optional[str] = None,
+) -> str:
+    """Retake a single segment of a completed job and re-assemble the final audio and subtitles."""
+    jid = _validate_job_id(job_id)
+    if isinstance(segment_index, bool) or not isinstance(segment_index, int) or segment_index < 0:
+        raise ValueError("segment_index must be an integer >= 0")
+    body = _validate_prosody_args(
+        preset=preset,
+        emotion=emotion,
+        intensity=intensity,
+        speed=speed,
+        seed=seed,
+    )
+    if text is not None:
+        if not text.strip():
+            raise ValueError("text must not be empty when provided")
+        body["text"] = text
+    resp = await _request("POST", f"/v1/jobs/{quote(jid, safe='')}/segments/{segment_index}/rerender", json=body)
+    return json.dumps(resp.json(), ensure_ascii=False)
+
+
 @mcp.resource("vizipvoice://voices", name="voices", mime_type="application/json")
 async def voices_resource() -> str:
-    """Current voice catalog as JSON."""
+    """Current voice catalog as JSON (including Emotion Bank `emotions` per voice)."""
     resp = await _request("GET", "/v1/voices")
-    return json.dumps(resp.json(), ensure_ascii=False)
+    return json.dumps(_normalize_voices_payload(resp.json()), ensure_ascii=False)
 
 
 def main() -> None:

@@ -1,3 +1,5 @@
+import unicodedata
+
 from vizipvoice_addons.script_voices import split_voice_runs
 
 
@@ -28,3 +30,29 @@ def test_empty_runs_dropped():
 def test_empty_input():
     assert split_voice_runs("", "D") == []
     assert split_voice_runs("   ", "D") == []
+
+
+def test_nfd_giong_tag_switches_voice():
+    nfd_text = unicodedata.normalize("NFD", "[giọng=Beta] Xin chào.")
+    assert split_voice_runs(nfd_text, "Alpha") == [("Beta", " Xin chào.")]
+
+
+def test_split_voice_runs_whitespace_only_and_redos_linear_time():
+    import time
+
+    # Whitespace-only [voice=   ] is ignored (does not switch to empty voice) while [voice=] is literal
+    assert split_voice_runs("[voice=   ] Xin chào.", "Alpha") == [("Alpha", " Xin chào.")]
+    assert split_voice_runs("[voice=  Beta  ] Xin chào.", "Alpha") == [("Beta", " Xin chào.")]
+    assert split_voice_runs("[voice=] Xin chào.", "Alpha") == [("Alpha", "[voice=] Xin chào.")]
+
+    n = 24000
+    for payload in (
+        "[voice=" + " " * n,
+        "[giọng=" + " " * n + "x",
+        "[voice= " * 3000,
+    ):
+        t0 = time.perf_counter()
+        runs = split_voice_runs(payload, "Alpha")
+        dt = time.perf_counter() - t0
+        assert dt < 0.05, f"ReDoS regression in split_voice_runs: {dt:.4f}s"
+        assert len(runs) >= 1

@@ -148,18 +148,23 @@ test.describe.serial('TQD-VoiceStudio Web UI', () => {
     await page.fill('#inputText', 'Đoạn một của job nền.\n\nĐoạn hai của job nền.');
     await page.check('#subtitlesInput');
     await page.check('#backgroundJobInput');
+    const jobRespPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/v1/jobs') && r.request().method() === 'POST'
+    );
     await page.click('#speakBtn');
+    const createdJob = await (await jobRespPromise).json();
     await expect(page.locator('#tab-jobs')).toHaveClass(/active/);
-    await expect(page.locator('.job-item').first()).toBeVisible();
-    await expect(page.locator('.job-item .progress').first()).toBeVisible();
-    await expect(page.locator('.job-item .badge').first()).toHaveText('done', { timeout: 15000 });
-    await expect(page.locator('.job-item button[data-action="srt"]').first()).toBeVisible();
-    await expect(page.locator('.job-item button[data-action="vtt"]').first()).toBeVisible();
-    await page.locator('.job-item button[data-action="play"]').first().click();
-    await page.waitForFunction(() => {
-      const a = document.querySelector('.job-item audio');
-      return a && a.src.startsWith('blob:') && a.duration > 0;
-    });
+    const jobItem = page.locator(`.job-item[data-job-id="${createdJob.id}"]`);
+    await expect(jobItem).toBeVisible();
+    await expect(jobItem.locator('.progress')).toBeVisible();
+    await expect(jobItem.locator('.badge')).toHaveText('done', { timeout: 15000 });
+    await expect(jobItem.locator('button[data-action="srt"]')).toBeVisible();
+    await expect(jobItem.locator('button[data-action="vtt"]')).toBeVisible();
+    await jobItem.locator('button[data-action="play"]').click();
+    await expect.poll(
+      () => jobItem.locator('audio').evaluate((a) => Boolean(a && a.src.startsWith('blob:') && a.duration > 0)),
+      { timeout: 10000 }
+    ).toBe(true);
   });
 
   test('history item appears and repeated synthesis is marked cache hit', async ({ page }) => {

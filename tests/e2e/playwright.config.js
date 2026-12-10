@@ -21,6 +21,7 @@ module.exports = defineConfig({
     timeout: 30000,
     env: {
       ...process.env,
+      PORT: '8013',
       PYTHONPATH: 'D:/TTS/tqd-voice',
       PYTHONUTF8: '1',
       HF_HOME: 'D:/TTS/.hf-cache',
