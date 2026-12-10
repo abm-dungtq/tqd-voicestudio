@@ -8,7 +8,7 @@ All data directories are path-configurable via `tqd_voicestudio/paths.py`: `TQD_
 Production on this box (port 8001) runs from `D:\TTS\ViZipvoice` via `D:\TTS\start-api.cmd`,
 which keeps the `D:\TTS` paths through env vars (`VIZIPVOICE_MODEL_DIR`, `VIZIPVOICE_VOICES_DIR`,
 `VIZIPVOICE_CT2_MODEL`, `VIZIPVOICE_LIBRARY_DIR`, `TQD_CHUNKER=legacy`). Develop in the
-worktree `D:\TTS\tqd-voice` (branch `tqd/v0.3`); never edit `D:\TTS\ViZipvoice`.
+worktree `D:\TTS\tqd-voice` (branch `master`, `v1.0.0`); never edit `D:\TTS\ViZipvoice`.
 
 ## macOS support
 
@@ -39,21 +39,27 @@ Vietnamese text will crash cp1252 consoles otherwise.
 ## Tests
 
 ```bash
-PYTHONUTF8=1 .venv/Scripts/python.exe -m pytest tests/addons tests/tts_service tests/tqd -q
+PYTHONUTF8=1 .venv/Scripts/python.exe -m pytest tests/addons tests/tts_service tests/tqd -q \
+  --deselect tests/tts_service/test_models.py::test_generation_ranges_match_public_api_limits
+PYTHONUTF8=1 .venv/Scripts/python.exe -m pytest tests/e2e/test_v04_e2e_api_cli_mcp.py -q
 ```
 
-`tests/addons/` covers the pure helpers in `vizipvoice_addons/` + data scripts.
-`tests/tqd/` covers the CLI/packaging layer: `test_cli.py`, `test_config.py`, `test_doctor.py`,
-`test_paths.py`, `test_install_extras.py`, `test_mcp_server.py` (incl. HTTP mode + inline
-AudioContent), `test_h2_server.py` (jobs/history/ratings/music/import/cache against a real
-server instance), `test_h2_jobs.py` (job manager, resume, webhook HMAC), `test_h3_remote.py`
-(API key enforcement, `/mcp` Streamable HTTP).
+`tests/addons/` covers the pure helpers in `vizipvoice_addons/` (`prosody.py`, `emotion_miner.py`,
+`pauses.py`, `script_roles.py`, `mixing.py`, etc.) + data/eval scripts (`test_eval_emotion.py`).
+`tests/tqd/` covers the CLI/packaging/v1.0 layer: `test_cli.py`, `test_config.py`, `test_doctor.py`
+(incl. hardware tier & tailored setup profile), `test_paths.py`, `test_install_extras.py`,
+`test_mcp_server.py` (incl. HTTP mode + inline AudioContent), `test_h2_server.py`, `test_h2_jobs.py`,
+`test_h3_remote.py`, `test_prosody_server.py`, `test_voice_emotions_api.py`, `test_web_v04.py`.
+`tests/e2e/test_v04_e2e_api_cli_mcp.py` is the opaque-box API/CLI/MCP E2E suite.
+For real-model expressive storytelling benchmarks (PhoWhisper CER, WavLM speaker similarity, F0/RMS/rate
+deltas and A/B listening page), run `scripts/eval/eval_emotion.py`.
 Note: `tests/tts_service/test_models.py::test_generation_ranges_match_public_api_limits`
 is a known pre-existing failure unrelated to the addons.
 
 ### Web UI e2e (Playwright)
 
-`tests/e2e/` is a Node project testing the web UI against `fake_server.py` (no model needed):
+`tests/e2e/` is a Node project testing the web UI (`specs/ui.spec.js`, `specs/v04_ui.spec.js`)
+against `fake_server.py` (no model needed):
 
 ```bash
 cd tests/e2e

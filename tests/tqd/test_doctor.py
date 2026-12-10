@@ -1,7 +1,10 @@
 from dataclasses import replace
+import io
+import json
+from types import SimpleNamespace
 
 from tqd_voicestudio.config import Config
-from tqd_voicestudio.doctor import Facts, recommend
+from tqd_voicestudio.doctor import Facts, analyze_hardware, print_report, recommend
 
 
 def facts(**kw) -> Facts:
@@ -139,3 +142,104 @@ def test_no_env_override_by_default(monkeypatch):
     monkeypatch.delenv("VIZIPVOICE_DEVICE", raising=False)
     cfg, _ = recommend(facts(), Config())
     assert cfg.device == "cuda"
+
+
+def test_analyze_hardware_cuda_tiers(monkeypatch):
+    monkeypatch.delenv("VIZIPVOICE_DEVICE", raising=False)
+    for vram, expected_tier, want_asr, no_asr_flag in [
+        (12.0, "cuda-high", True, False),
+        (8.0, "cuda-mid", True, False),
+        (5.0, "cuda-low", False, True),
+    ]:
+        f = facts(vram_total_gb=vram)
+        cfg, checks = recommend(f, Config())
+        prof = analyze_hardware(f, cfg, checks)
+        assert prof.tier == expected_tier
+        assert prof.asr_recommended is want_asr
+        assert prof.remote_recommended is False
+        assert "--torch-backend=auto" in prof.install_package_cmd
+        assert "@v1.0.0" in prof.install_package_cmd
+        assert ("--no-asr" in prof.install_models_cmd) is no_asr_flag
+
+
+def test_analyze_hardware_apple_mps_ram_tiers(monkeypatch):
+    monkeypatch.delenv("VIZIPVOICE_DEVICE", raising=False)
+    for ram_gb, want_asr in [(16.0, True), (8.0, False)]:
+        f = facts(
+            os="Darwin", arch="arm64", cuda_available=False, gpu_name=None, vram_total_gb=None,
+            nvidia_smi=False, torch_cuda=None, mps_available=True, ram_total_gb=ram_gb,
+        )
+        cfg, checks = recommend(f, Config())
+        prof = analyze_hardware(f, cfg, checks)
+        assert prof.tier == "apple-mps"
+        assert prof.asr_recommended is want_asr
+        assert ("--no-asr" in prof.install_models_cmd) is (not want_asr)
+        joined = " ".join([prof.summary, *prof.recommended_steps, *prof.notes]).lower()
+        assert "nvidia" not in joined and "cuda" not in joined
+
+
+def test_analyze_hardware_cpu_only(monkeypatch):
+    monkeypatch.delenv("VIZIPVOICE_DEVICE", raising=False)
+    f = facts(
+        os="Linux", arch="x86_64", cuda_available=False, nvidia_smi=False,
+        torch_cuda=None, gpu_name=None, vram_total_gb=None, ram_total_gb=16.0, cpu_cores=8,
+    )
+    cfg, checks = recommend(f, Config())
+    prof = analyze_hardware(f, cfg, checks)
+    assert prof.tier == "cpu-only"
+    assert prof.asr_recommended is False
+    assert prof.remote_recommended is True
+    assert "--torch-backend=cpu" in prof.install_package_cmd
+    assert "--no-asr" in prof.install_models_cmd
+
+
+def test_analyze_hardware_remote_client_on_low_ram_or_disk(monkeypatch):
+    monkeypatch.delenv("VIZIPVOICE_DEVICE", raising=False)
+    f_low_ram = facts(
+        cuda_available=False, nvidia_smi=False, torch_cuda=None,
+        gpu_name=None, vram_total_gb=None, ram_total_gb=4.0, disk_free_gb=50.0,
+    )
+    cfg_r, checks_r = recommend(f_low_ram, Config())
+    prof_r = analyze_hardware(f_low_ram, cfg_r, checks_r)
+    assert prof_r.tier == "remote-client"
+    assert prof_r.remote_recommended is True
+    assert prof_r.install_package_cmd == ""
+    assert prof_r.install_models_cmd == ""
+
+    f_low_disk = facts(disk_free_gb=1.5)
+    cfg_d, checks_d = recommend(f_low_disk, Config())
+    prof_d = analyze_hardware(f_low_disk, cfg_d, checks_d)
+    assert prof_d.tier == "remote-client"
+    assert prof_d.remote_recommended is True
+
+
+def test_analyze_hardware_cuda_mismatch(monkeypatch):
+    monkeypatch.delenv("VIZIPVOICE_DEVICE", raising=False)
+    f = facts(cuda_available=False, torch_cuda=None, gpu_name=None, vram_total_gb=None, nvidia_smi=True)
+    cfg, checks = recommend(f, Config())
+    prof = analyze_hardware(f, cfg, checks)
+    assert prof.tier == "cuda-mismatch"
+    assert "--reinstall" in prof.install_package_cmd
+    assert "@v1.0.0" in prof.install_package_cmd
+
+
+def test_doctor_run_json_and_report_include_profile(monkeypatch, capsys):
+    import tqd_voicestudio.doctor as doctor
+
+    monkeypatch.delenv("VIZIPVOICE_DEVICE", raising=False)
+    f = facts(vram_total_gb=12.0, cpu_cores=16)
+    monkeypatch.setattr(doctor, "collect", lambda cfg: f)
+    rc = doctor.run(SimpleNamespace(json=True, bench=False), Config())
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["facts"]["cpu_cores"] == 16
+    assert payload["profile"]["tier"] == "cuda-high"
+    assert payload["profile"]["recommended_steps"]
+    assert "@v1.0.0" in payload["profile"]["install_package_cmd"]
+
+    buf = io.StringIO()
+    cfg, checks = recommend(f, Config())
+    print_report(f, checks, cfg, file=buf)
+    text = buf.getvalue()
+    assert "Phân tích phần cứng & Quy trình setup phù hợp" in text
+    assert "cuda-high" in text

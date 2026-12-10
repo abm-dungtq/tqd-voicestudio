@@ -6,6 +6,8 @@ tiếng Việt thành audio, clone giọng và chạy job dài.
 
 > Phần 1–3 là việc của **người** trên máy A (làm một lần). Từ phần 4 trở đi là tài liệu tham
 > chiếu cho **agent** — có thể dán nguyên vào system prompt hoặc file context của agent trên máy B.
+> Xem thêm quy trình khảo sát phần cứng & setup máy mới tại [AGENT_SETUP.md](AGENT_SETUP.md) và
+> quy trình đạo diễn cảm xúc v1.0 tại [AGENT_VOICE_GUIDE.md](AGENT_VOICE_GUIDE.md).
 
 Ký hiệu dùng xuyên suốt: `<BASE>` = địa chỉ server, `<KEY>` = API key.
 
@@ -92,6 +94,18 @@ trong đó `start-server.cmd` set đủ biến môi trường (`PORT_HOST`, `POR
 ẩn khi user đăng nhập, không cần admin (khác với `schtasks /sc onlogon` vốn yêu cầu elevate
 trên nhiều máy).
 
+`start-server.cmd` gọi một lần thì server chết là mất (triệu chứng `tailscale serve` trả 502),
+nên cho VBS chạy một vòng giám sát thay vì gọi trực tiếp: `supervise-server.cmd` kiểm tra
+`/health` (cổng đang có server thì chờ, không spawn trùng), chạy lại `start-server.cmd` sau
+10 giây khi tiến trình thoát, ghi lý do ra `supervisor.log`. Trỏ VBS vào file đó:
+
+```vbscript
+CreateObject("Wscript.Shell").Run "D:\path\to\supervise-server.cmd", 0, False
+```
+
+Lưu ý: gọi `call start-server.cmd` từ trong batch giám sát không khởi động được python trên
+Windows ở cấu hình đã gặp; dùng `cmd /c "…\start-server.cmd"` (đã kiểm chứng).
+
 **Linux:** systemd user unit (`systemctl --user`) với `Restart=on-failure`, hoặc `@reboot`
 trong cron kèm `tailscaled` đã bật.
 
@@ -126,20 +140,23 @@ In sẵn cả 3 dạng cấu hình: `tqd-voicestudio mcp-config --remote <BASE>`
 
 ## 6. Tham chiếu tools cho agent
 
-Server có **5 tools**. Lần gọi đầu tiên sau khi server khởi động có thể mất 1–2 phút nạp model —
+Server có **6 tools**. Lần gọi đầu tiên sau khi server khởi động có thể mất 1–2 phút nạp model —
 agent nên báo người dùng chờ thay vì retry.
 
 ### `list_voices() -> JSON string`
 
 Toàn bộ giọng đọc được: `id/name` dùng làm `voice_id`, kèm `gender`, `region`, `kind`
-(`preset` = có sẵn, `custom` = clone), `description` (gợi ý tính cách giọng — đọc để chọn giọng
-hợp nội dung). Cũng có sẵn như resource `vizipvoice://voices`.
+(`preset` = có sẵn, `custom` = clone), `emotions` (danh sách sắc thái sẵn có trong Emotion Bank),
+và `description` (gợi ý tính cách giọng — đọc để chọn giọng hợp nội dung). Cũng có sẵn như resource `vizipvoice://voices`.
 
-### `synthesize_speech(text, voice_id?, speed?, style?, sample_rate?, response_format?, return_base64?)`
+### `synthesize_speech(text, voice_id?, speed?, style?, sample_rate?, response_format?, return_base64?, preset?, emotion?, intensity?, seed?, expressive_takes?)`
 
-Đọc văn bản tiếng Việt thành audio. Ràng buộc:
+Đọc văn bản tiếng Việt thành audio (hỗ trợ thẻ nội tuyến `[trầm]`, `[emo:nhan:0.8]`, `[/emo]`, `[pause:1.5]`, `[ngắt=400]`). Ràng buộc:
 
 - `speed`: 0.5–2.0, mặc định theo giọng.
+- `preset`: `story` | `youtube` | `podcast` | `news` | `manual`.
+- `emotion`: `ke` | `tram` | `nhan` | `hoi` | `nhanh` | `nhe` (hoặc alias tiếng Việt/Anh).
+- `intensity`: `0.0–1.0` (mặc định server `0.7`); `seed`: số nguyên `>= 0`; `expressive_takes`: `1–4` (opt-in Best-of-N).
 - `sample_rate`: một trong 8000/16000/24000/48000 (mặc định 48000).
 - `response_format`: `wav` | `mp3` | `flac` | `opus` | `pcm`.
 - Kết quả qua HTTP: **audio inline dạng AudioContent nếu ≤ 8 MB**; lớn hơn thì chỉ có
@@ -149,9 +166,9 @@ hợp nội dung). Cũng có sẵn như resource `vizipvoice://voices`.
 **Giới hạn quan trọng:** tool này là đọc đồng bộ một giọng — phù hợp văn bản ngắn (vài câu).
 Văn bản dài, nhiều vai, cần phụ đề/nhạc nền: dùng `create_job` hoặc REST API (mục 7).
 
-### `create_job(text, voice_id?, response_format?, speed?, normalize?, trim_silence?, music_id?, webhook_url?)`
+### `create_job(text, voice_id?, response_format?, speed?, normalize?, trim_silence?, music_id?, webhook_url?, preset?, emotion?, intensity?, seed?, expressive_takes?)`
 
-Đọc văn bản dài ở chế độ nền — trả về `{id, status}` ngay. Server tự tách câu, đọc tuần tự,
+Đọc văn bản dài ở chế độ nền — trả về `{id, status}` ngay. Server tự tách câu, truyền trạng thái cảm xúc qua ranh giới đoạn văn, đọc tuần tự,
 ghép lại thành một file. Job **sống sót qua khởi động lại server** và chạy tiếp từ đoạn dở.
 
 - `normalize=true`: chuẩn hoá âm lượng −16 LUFS (chuẩn podcast).
@@ -162,10 +179,15 @@ ghép lại thành một file. Job **sống sót qua khởi động lại server
 
 ### `job_status(job_id, save_audio?)`
 
-Trạng thái job: `queued|running|done|failed|canceled`, phần trăm theo số đoạn xong,
-`audio_url`, `subtitles_srt_url`/`subtitles_vtt_url` khi có. Agent nên poll mỗi 5–15 giây
+Trạng thái job: `queued|running|done|failed|canceled`, phần trăm theo số đoạn xong, danh sách
+`segments` (`idx`, `emotion`, `speed`, `seed`, `start_s`, `end_s`, `text`) khi hoàn thành,
+`audio_url`, `srt_url`/`vtt_url` khi có. Agent nên poll mỗi 5–15 giây
 thay vì liên tục. `save_audio=true` chỉ có tác dụng qua stdio (HTTP client tự tải qua
 `audio_url` kèm Bearer).
+
+### `rerender_job_segment(job_id, segment_index, emotion?, intensity?, speed?, seed?, preset?, text?)`
+
+Đọc lại riêng 1 đoạn (`segment_index`) của job đã hoàn thành (`done`) mà không cần chạy lại cả bài; tự động ghép lại file audio tổng và cập nhật phụ đề `.srt`/`.vtt`.
 
 ### `create_voice(name, consent, ref_text?, gender?, region?, description?, audio_base64?, filename?, denoise?, force?)`
 
@@ -188,7 +210,10 @@ Một số việc chỉ làm được qua REST:
 |---|---|---|
 | Đọc nhiều vai | `POST /v1/audio/speech` với `cast` | Body thêm `"cast": {"Vai": "voice_id"}`; văn bản dạng `Vai: lời thoại` mỗi dòng |
 | Phụ đề SRT/VTT | `POST /v1/audio/speech/timed` | Trả audio + timing; hoặc lấy từ job: `GET /v1/jobs/{id}/subtitles.srt` |
-| Chèn ngắt nghỉ | thẻ `[pause:1.5]` trong input | Giây, 0.1–10 |
+| Chèn ngắt nghỉ | thẻ `[pause:1.5]` hoặc `[ngắt=1500]` | Giây `0.1–10` / mili-giây `80–10000` (được bảo vệ khỏi `trim_silence`) |
+| Thẻ cảm xúc nội tuyến | `[trầm]`..`[nhẹ]`, `[emo:nhan:0.8]`, `[/emo]` | Giữ 6 thanh điệu; hỗ trợ `preset`, `emotion`, `intensity`, `seed`, `expressive_takes` |
+| Kho sắc thái & Mine | `GET`/`POST`/`DELETE /v1/voices/{name}/emotions`, `POST .../mine` | Gắn nhiều clip mẫu sắc thái hoặc quét từ audio/video dài |
+| Đọc lại 1 đoạn Job | `POST /v1/jobs/{id}/segments/{idx}/rerender` | Cũng có sẵn qua MCP tool `rerender_job_segment` |
 | Từ điển phát âm | `GET`/`PUT /v1/lexicon` | `{"AI": "ây ai"}` — áp cho mọi lần đọc sau |
 | Nhạc nền | `POST /v1/music` (upload), truyền `music` trong speech/job | `volume_db` ≈ −20, `duck_db` ≈ −12 là khởi đầu tốt |
 | Lịch sử/cache | `GET /v1/history`, `GET /v1/history/{id}/audio` | Cùng input+giọng+cấu hình trả cache gần như ngay |

@@ -10,32 +10,43 @@ VIVOS nếu muốn), server cục bộ kiểu OpenAI, giao diện web, MCP cho a
 
 Tính năng chính:
 
-- Đọc văn bản dài thành file âm thanh; tag `[pause:N]` để ngắt nghỉ, `[voice=Tên]` để đổi giọng
-  giữa chừng, kịch bản nhiều vai (`Tên vai: lời`) với cast riêng.
+- Đọc văn bản dài có biểu cảm cho kể chuyện, YouTube, podcast, sách nói với **5 Preset thể loại** (`story`, `youtube`, `podcast`, `news`, `manual`) và **6 sắc thái** (`[trầm]`, `[nhấn]`, `[hỏi]`, `[nhanh]`, `[nhẹ]`, `[kể]` hoặc `[emo:nhan:0.8]` / `[/emo]`), bảo toàn 6 thanh điệu tiếng Việt (không pitch-shift).
+- Tag `[pause:N]` (và alias `[ngắt=N]`) để ngắt nghỉ chính xác, `[voice=Tên]` để đổi giọng giữa chừng, kịch bản nhiều vai (`Tên vai: lời`) với cast riêng.
+- **Emotion Bank & Auto-Miner**: gắn nhiều clip mẫu cảm xúc cho một giọng hoặc quét audio/video dài 1–10 phút để tự trích ứng viên sắc thái kèm transcript nháp PhoWhisper.
 - Clone giọng từ một đoạn thu 3–10 giây (bắt buộc xác nhận người nói đồng ý).
-- Job nền cho văn bản dài, tiếp tục được sau khi khởi động lại server, webhook ký HMAC khi xong.
-- Lịch sử + cache kết quả, chấm điểm từng đoạn để cải tiến.
+- Job nền cho văn bản dài, truyền trạng thái cảm xúc xuyên đoạn văn, tiếp tục được sau khi khởi động lại server, hỗ trợ **đọc lại từng đoạn (Segment Retake)** không cần chạy lại cả bài, webhook ký HMAC khi xong.
+- Lịch sử + cache tự vô hiệu hóa khi đổi giọng/clip cảm xúc/lexicon, chấm điểm từng đoạn, opt-in `expressive_takes` (Best-of-N).
 - Chuẩn hóa âm lượng −16 LUFS, rút ngắn khoảng lặng, trộn nhạc nền có ducking.
 - Nhập văn bản từ file `.txt`/`.md`/`.docx`/`.pdf` hoặc URL (cài thêm extra `[import]`).
-- Web UI tại `http://127.0.0.1:8765` (6 tab: Đọc, Clone giọng, Thư viện giọng, Job, Lịch sử, Cài đặt).
+- Web UI "Phòng thu" tại `http://127.0.0.1:8765` (6 tab: Đọc với nút gắn thẻ sắc thái/preset/cường độ, Clone giọng, Thư viện giọng kèm quản lý Kho sắc thái & Auto-Miner, Job kèm nút Đọc lại đoạn, Lịch sử, Cài đặt).
 - Truy cập từ máy khác qua Tailscale (API key, MCP Streamable HTTP tại `/mcp`) — xem
   [docs/REMOTE.md](docs/REMOTE.md).
 
-**Yêu cầu:** Windows, Linux hoặc macOS (kể cả Apple Silicon, xem mục macOS bên dưới); GPU NVIDIA
-từ 6 GB là tốt nhất; không có GPU vẫn chạy được nhưng chậm; cần khoảng 3 GB ổ đĩa.
+## Yêu cầu phần cứng
+
+| Cấu hình | GPU / VRAM | RAM | Ổ đĩa trống | Khuyên dùng |
+|---|---|---|---|---|
+| **Tối thiểu (CPU)** | Không cần GPU (hoặc Mac Intel) | ≥ 8 GB | ≥ 3 GB | Cài `--torch-backend=cpu` + `install --no-asr`; bài dài dùng `--job` (~0.15–0.4x) |
+| **VRAM thấp (4–5 GB)** | NVIDIA 4–5 GB | ≥ 8 GB | ≥ 6 GB | `install --no-asr`, `max_streams = 1`, bỏ ASR QC (~1.0–1.5x) |
+| **Khuyến nghị (6–9 GB)** | NVIDIA 6–9 GB | ≥ 16 GB | ≥ 8 GB | Cài đầy đủ kèm PhoWhisper ASR, Auto-Miner (~1.5–2.5x) |
+| **Chuyên dụng (≥ 10 GB)** | NVIDIA ≥ 10 GB (VD: RTX 3060 12 GB) | ≥ 16 GB | ≥ 10 GB | Bật đầy đủ ASR QC, `expressive_takes`, `max_streams = 4`, làm server Tailscale (~2.5–3.5x) |
+| **Apple Silicon** | Mac M1–M4 (`mps` thử nghiệm) | ≥ 8–16 GB | ≥ 6 GB | RAM 8 GB dùng `--no-asr`; đo tốc độ bằng `doctor --bench`, lỗi MPS chuyển `cpu` |
+| **Client từ xa** | Mọi máy yếu | < 8 GB | < 3 GB | Không tải model; nối MCP qua Tailscale HTTPS `/mcp` tới máy chủ GPU ([docs/REMOTE.md](docs/REMOTE.md)) |
+
+Chạy `tqd-voicestudio doctor` (hoặc `tqd-voicestudio doctor --json`) để hệ thống **phân tích phần cứng tự động** và in ra quy trình setup + lệnh cài đặt phù hợp nhất cho máy bạn. Chi tiết bảng phân tầng & quy trình cho agent xem [docs/AGENT_SETUP.md](docs/AGENT_SETUP.md).
 
 ## Cài một lệnh
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/abm-dungtq/tqd-voicestudio/v0.3.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/abm-dungtq/tqd-voicestudio/v1.0.0/install.ps1 | iex
 ```
 
 Linux / macOS:
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/abm-dungtq/tqd-voicestudio/v0.3.0/install.sh | bash
+curl -LsSf https://raw.githubusercontent.com/abm-dungtq/tqd-voicestudio/v1.0.0/install.sh | bash
 ```
 
 ### macOS
@@ -49,18 +60,20 @@ bằng `brew install ffmpeg`. Có thể ép thiết bị bằng biến môi trư
 Hoặc cài thủ công (cần [uv](https://docs.astral.sh/uv/)):
 
 ```bash
-uv tool install --python 3.12 --torch-backend=auto "git+https://github.com/abm-dungtq/tqd-voicestudio@v0.3.0"
+uv tool install --python 3.12 --torch-backend=auto "git+https://github.com/abm-dungtq/tqd-voicestudio@v1.0.0"
 tqd-voicestudio doctor
 tqd-voicestudio install
 ```
+*(Nếu máy không có GPU NVIDIA, dùng `--torch-backend=cpu` và `tqd-voicestudio install --no-asr` để tiết kiệm ~3 GB ổ đĩa.)*
 
 ## Dùng thử nhanh
 
 ```bash
-tqd-voicestudio say "Xin chào các bạn." -o xin-chao.wav
+tqd-voicestudio say "[trầm] Đêm xuống rất nhanh. [pause:0.8] [nhấn] Và đây là điểm mấu chốt!" --preset story -o xin-chao.wav
 tqd-voicestudio clone giong-cua-toi mau.wav --gender female --region nam --consent
+tqd-voicestudio voice emotions mine giong-cua-toi --file podcast-3phut.mp4 --save
 tqd-voicestudio voices --gender female
-tqd-voicestudio say -f truyen.txt --job          # văn bản dài: chạy nền, theo dõi tiến độ
+tqd-voicestudio say -f truyen.txt --preset story --job   # văn bản dài: chạy nền, theo dõi tiến độ
 tqd-voicestudio jobs list                        # xem các job
 tqd-voicestudio import bai-viet.pdf -o bai.txt   # nhập từ txt/md/docx/pdf/URL
 tqd-voicestudio key new                          # tạo API key (cần khi mở cho máy khác)
@@ -86,8 +99,8 @@ Dùng từ máy khác qua Tailscale thì thêm `--remote http://100.x.y.z:8765` 
 (server expose MCP Streamable HTTP tại `/mcp`); chi tiết ở [docs/REMOTE.md](docs/REMOTE.md) và
 [docs/MCP_INTEGRATION.md](docs/MCP_INTEGRATION.md).
 
-Quy trình cho agent: chọn clip mẫu, lời transcript, clone và đánh giá giọng —
-[docs/AGENT_VOICE_GUIDE.md](docs/AGENT_VOICE_GUIDE.md).
+- **Hướng dẫn Agent Setup & Phân tích phần cứng:** [docs/AGENT_SETUP.md](docs/AGENT_SETUP.md)
+- **Hướng dẫn Agent Đạo diễn cảm xúc & Clone giọng:** [docs/AGENT_VOICE_GUIDE.md](docs/AGENT_VOICE_GUIDE.md)
 
 ## Sự cố
 

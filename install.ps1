@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Ref = "v0.3.0",
+    [string]$Ref = "v1.0.0",
     [switch]$DryRun
 )
 

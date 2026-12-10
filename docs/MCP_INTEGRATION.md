@@ -3,7 +3,8 @@
 Tài liệu này mô tả cách bật speech server của ViZipVoice và nối nó vào agent qua MCP
 (Model Context Protocol), kể cả khi máy GPU và máy agent nằm ở hai nơi khác nhau
 trong cùng một tailnet của Tailscale. Hướng dẫn mở server cho máy khác (API key,
-tường lửa, kiểm tra) nằm ở [REMOTE.md](REMOTE.md) — tài liệu này tập trung phần MCP.
+tường lửa, kiểm tra) nằm ở [REMOTE.md](REMOTE.md), quy trình khảo sát phần cứng & setup
+cho agent nằm ở [AGENT_SETUP.md](AGENT_SETUP.md) — tài liệu này tập trung phần MCP.
 
 ## Kiến trúc
 
@@ -159,12 +160,13 @@ python mcp_server.py
 
 | Tên | Loại | Tham số chính |
 |-----|------|---------------|
-| `list_voices` | tool | — (trả JSON danh sách voice, alias, `recommended_speed`) |
-| `synthesize_speech` | tool | `text`, `voice_id`, `speed` (0.5–2.0), `style`, `sample_rate` (8000/16000/24000/48000), `response_format` (`wav`/`pcm`/`mp3`/`flac`/`opus`), `return_base64`; `voice_id` bỏ trống = giọng mặc định trong `config.toml` |
-| `create_voice` | tool | `name`, `reference_audio_path` (stdio: file local trên máy chạy MCP) **hoặc** `audio_base64` + `filename` (bắt buộc khi qua HTTP, tối đa 25 MB), `ref_text` (tùy chọn; bỏ trống thì server tự nhận dạng), `gender`, `region`, `description`, `denoise`, `force` |
-| `create_job` | tool | `text`, `voice_id`, `response_format`, `speed`, `normalize`, `trim_silence`, `music_id`, `webhook_url` — gửi văn bản dài thành job nền, trả `{"id", "status"}` |
-| `job_status` | tool | `job_id`, `save_audio` — trạng thái job (progress, url); `save_audio=true` (chỉ stdio) tải file về `outputs/mcp` khi job xong |
-| `vizipvoice://voices` | resource | — (catalog voice dạng JSON) |
+| `list_voices` | tool | — (trả JSON danh sách voice, alias, `recommended_speed` và danh sách `emotions` trong Emotion Bank) |
+| `synthesize_speech` | tool | `text`, `voice_id`, `speed` (0.5–2.0), `style`, `preset` (`story`/`youtube`/`podcast`/`news`/`manual`), `emotion` (`ke`/`tram`/`nhan`/`hoi`/`nhanh`/`nhe`), `intensity` (0.0–1.0), `seed`, `expressive_takes` (1–4), `sample_rate` (8000/16000/24000/48000), `response_format` (`wav`/`pcm`/`mp3`/`flac`/`opus`), `return_base64`; `voice_id` bỏ trống = giọng mặc định trong `config.toml` |
+| `create_voice` | tool | `name`, `consent` (bắt buộc `true`), `reference_audio_path` (stdio: file local trên máy chạy MCP) **hoặc** `audio_base64` + `filename` (bắt buộc khi qua HTTP, tối đa 25 MB), `ref_text` (tùy chọn; bỏ trống thì server tự nhận dạng), `gender`, `region`, `description`, `denoise`, `force` |
+| `create_job` | tool | `text`, `voice_id`, `response_format`, `speed`, `normalize`, `trim_silence`, `music_id`, `webhook_url`, `preset`, `emotion`, `intensity`, `seed`, `expressive_takes` — gửi văn bản dài thành job nền, trả `{"id", "status"}` |
+| `job_status` | tool | `job_id`, `save_audio` — trạng thái job (progress, url, danh sách `segments` khi xong); `save_audio=true` (chỉ stdio) tải file về `outputs/mcp` khi job xong |
+| `rerender_job_segment` | tool | `job_id`, `segment_index`, `emotion`, `intensity`, `speed`, `seed`, `preset`, `text` — đọc lại riêng 1 đoạn trong job đã hoàn thành và ghép lại audio + `.srt`/`.vtt` |
+| `vizipvoice://voices` | resource | — (catalog voice dạng JSON, gồm `emotions` của từng giọng) |
 
 `synthesize_speech` trả JSON: `path`, `size_bytes`, `duration_seconds`, `voice`,
 `format`, `sample_rate`; thêm `audio_base64` nếu `return_base64=true`. Khi chạy trong
